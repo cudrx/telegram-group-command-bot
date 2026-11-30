@@ -45,6 +45,7 @@ export const text = {
       `Телеграм просит подождать ${retryAfterSeconds} сек. Попробуй позже.`,
     instagramUnavailableFallback:
       'Instagram временно недоступен. Попробуй позже.',
+    instagramSoundtrackUploadFailed: 'Не удалось отправить аудио к альбому.',
     redditUnavailableFallback:
       'Не удалось загрузить медиа из Reddit. Попробуй позже.',
     directVideoTooLongFallback: (maxMinutes: number) =>

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
@@ -19,6 +19,230 @@ import {
 } from './support.js';
 
 describe('ChatOrchestrator /meme command — direct links', () => {
+  test.each([
+    { photos: 1, expectedKind: 'video', audioFails: false },
+    { photos: 2, expectedKind: 'gallery', audioFails: false },
+    { photos: 2, expectedKind: 'gallery', audioFails: true }
+  ])('sends $photos Instagram photos as $expectedKind (audio upload fails: $audioFails)', async ({
+    photos,
+    expectedKind,
+    audioFails
+  }) => {
+    const audioUrl = 'https://cdn.example/soundtrack.mp4';
+    const execFile = vi.fn(async (file: string, args: string[]) => {
+      if (file === 'ffprobe') return videoProbeResult();
+      if (file === 'nice') {
+        if (photos === 1) {
+          expect(args).toContain('1:a:0');
+          return writeNormalizedVideo(args);
+        }
+
+        expect(args).toContain('0:a:0');
+        expect(args).toContain('-vn');
+        await writeFile(args.at(-1) ?? '', new Uint8Array([1, 2, 3]));
+        return { stdout: '', stderr: '' };
+      }
+
+      expect(file).toBe('gallery-dl');
+      expect(args).toContain('extractor.instagram.audio=merged');
+
+      return {
+        stdout: JSON.stringify([
+          ...Array.from({ length: photos }, (_, index) => [
+            3,
+            `https://cdn.example/photo-${index}.heic?stp=dst-jpg_e35`,
+            { extension: 'heic', num: index + 1, username: 'creator' }
+          ]),
+          [
+            3,
+            audioUrl,
+            { extension: 'mp4', num: photos + 1, audio_url: audioUrl }
+          ]
+        ]),
+        stderr: ''
+      };
+    });
+    const fetch = vi.fn(async () => new Response(new Uint8Array([1, 2, 3])));
+    const memeDispatcher = vi.fn().mockImplementation(async ({ media }) => {
+      expect(media.kind).toBe(expectedKind);
+      const deliveredPath =
+        media.kind === 'video' ? media.filePath : media.audioFilePath;
+      expect(existsSync(deliveredPath)).toBe(true);
+      if (media.kind === 'gallery') {
+        expect(media.items).toHaveLength(photos);
+        expect(
+          media.items.every((item: { filePath: string }) =>
+            item.filePath.endsWith('.jpg')
+          )
+        ).toBe(true);
+      }
+
+      return {
+        messageId: 608,
+        createdAt: '2026-05-21T10:00:00.000Z',
+        ...(audioFails
+          ? { soundtrackUploadError: new Error('Upload failed') }
+          : {})
+      };
+    });
+    const db = new FakeDatabaseClient();
+    const replyDispatcher = vi.fn().mockResolvedValue({
+      messageId: 607,
+      createdAt: '2026-05-21T10:00:00.000Z'
+    });
+    const deleteMessageDispatcher = vi.fn();
+    const orchestrator = createOrchestrator({
+      db,
+      execFile,
+      fetch,
+      qwen: { generateReply: vi.fn() },
+      replyDispatcher,
+      memeDispatcher,
+      deleteMessageDispatcher
+    });
+
+    await orchestrator.handleIncomingMessage(
+      createIncomingMessage({
+        authorizedMode: 'private_link_sender',
+        chatType: 'private',
+        text: 'https://www.instagram.com/p/Df8imQtqRY9/?lqvp=abc',
+        entities: [],
+        messageId: 42
+      })
+    );
+
+    expect(memeDispatcher).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(audioUrl, expect.any(Object));
+    const media = memeDispatcher.mock.calls[0]?.[0].media;
+    const deliveredPath =
+      media.kind === 'video' ? media.filePath : media.audioFilePath;
+    expect(existsSync(deliveredPath)).toBe(false);
+    expect(db.getMessageByTelegramMessageId(1, 608)).toMatchObject({
+      messageId: 608
+    });
+    expect(deleteMessageDispatcher).toHaveBeenCalledWith({
+      chatId: 1,
+      messageId: 42
+    });
+    if (audioFails) {
+      expect(replyDispatcher).toHaveBeenCalledWith({
+        chatId: 1,
+        replyToMessageId: 608,
+        text: 'Не удалось отправить аудио к альбому.'
+      });
+    }
+  });
+
+  test('replies when gallery-dl reports unauthorized in a successful process response', async () => {
+    const db = new FakeDatabaseClient();
+    const execFile = vi.fn().mockResolvedValue({
+      stdout: JSON.stringify([
+        [
+          -1,
+          { error: 'HttpError', message: "'401 Unauthorized' for Instagram" }
+        ]
+      ]),
+      stderr: ''
+    });
+    const replyDispatcher = vi.fn().mockResolvedValue({
+      messageId: 608,
+      createdAt: '2026-05-21T10:00:00.000Z'
+    });
+    const orchestrator = createOrchestrator({
+      db,
+      execFile,
+      qwen: { generateReply: vi.fn() },
+      replyDispatcher
+    });
+
+    await orchestrator.handleIncomingMessage(
+      createIncomingMessage({
+        authorizedMode: 'private_link_sender',
+        chatType: 'private',
+        text: 'https://www.instagram.com/p/Df8imQtqRY9/',
+        entities: [],
+        messageId: 42
+      })
+    );
+
+    expect(replyDispatcher).toHaveBeenCalledWith({
+      chatId: 1,
+      replyToMessageId: 42,
+      text: text.meme.instagramUnavailableFallback
+    });
+    expect(db.getSourceState('instagram')?.state).toBe('blocked');
+  });
+
+  test('lets the next Instagram post use cookies updated during a failed request', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'instagram-cookie-refresh-')
+    );
+    const cookiesPath = path.join(directory, 'instagram-cookies.txt');
+    try {
+      await writeFile(cookiesPath, 'old session');
+      await utimes(cookiesPath, 100, 100);
+      const execFile = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await writeFile(cookiesPath, 'refreshed session');
+          await utimes(cookiesPath, 200, 200);
+          return {
+            stdout: JSON.stringify([
+              [
+                -1,
+                {
+                  error: 'HttpError',
+                  message: "'401 Unauthorized' for Instagram"
+                }
+              ]
+            ]),
+            stderr: ''
+          };
+        })
+        .mockResolvedValueOnce({
+          stdout: JSON.stringify([
+            [3, 'https://cdn.example/photo.jpg', { extension: 'jpg' }]
+          ]),
+          stderr: ''
+        });
+      const db = new FakeDatabaseClient();
+      const memeDispatcher = vi.fn().mockResolvedValue({
+        messageId: 609,
+        createdAt: '2026-05-21T10:00:00.000Z'
+      });
+      const orchestrator = createOrchestrator({
+        db,
+        env: { instagramCookiesPath: cookiesPath },
+        execFile,
+        fetch: vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))),
+        qwen: { generateReply: vi.fn() },
+        replyDispatcher: vi.fn().mockResolvedValue({
+          messageId: 608,
+          createdAt: '2026-05-21T10:00:00.000Z'
+        }),
+        memeDispatcher
+      });
+
+      for (const messageId of [42, 43]) {
+        await orchestrator.handleIncomingMessage(
+          createIncomingMessage({
+            authorizedMode: 'private_link_sender',
+            chatType: 'private',
+            text: 'https://www.instagram.com/p/Df8imQtqRY9/',
+            entities: [],
+            messageId
+          })
+        );
+      }
+
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(memeDispatcher).toHaveBeenCalledTimes(1);
+      expect(db.getSourceState('instagram')?.state).not.toBe('blocked');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('expands a direct Instagram photo carousel and cleans downloaded files', async () => {
     const sourceUrl = 'https://www.instagram.com/p/DaBUYYOjNgA/';
     const dataDirectory = await mkdtemp(

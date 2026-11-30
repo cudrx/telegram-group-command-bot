@@ -8,6 +8,7 @@ import type { AppLogger } from '../../logging/logger.js';
 
 const INSTAGRAM_SOURCE_KEY: SourceStateKey = 'instagram';
 const LOCK_PATTERNS = [
+  "instagram gallery-dl: '401 unauthorized'",
   'login required',
   'rate-limit reached',
   'instagram api is not granting access',
@@ -17,6 +18,13 @@ const LOCK_PATTERNS = [
 type SourceStateStore = {
   getSourceState(sourceKey: SourceStateKey): StoredSourceState | null;
   saveSourceState(input: StoredSourceState): void;
+};
+
+type InstagramSourceAccess = {
+  db: SourceStateStore;
+  cookiesPath: string | null;
+  stat?: typeof statDefault;
+  logger?: Pick<AppLogger, 'info'> | undefined;
 };
 
 export class InstagramSourceLockedError extends Error {
@@ -32,42 +40,57 @@ export function isInstagramSourceLockError(error: unknown): boolean {
   return LOCK_PATTERNS.some((pattern) => message.includes(pattern));
 }
 
-export async function markInstagramSourceBlocked(input: {
-  db: SourceStateStore;
-  cookiesPath: string | null;
-  reason: string;
-  now: string;
-  stat?: typeof statDefault;
-  logger?: Pick<AppLogger, 'info'> | undefined;
-}): Promise<void> {
+export async function withInstagramSourceAccess<T>(
+  input: InstagramSourceAccess & { now: () => string },
+  run: () => Promise<T>
+): Promise<T> {
+  const availability = await getInstagramSourceAvailability({
+    ...input,
+    now: input.now()
+  });
+  if (!availability.allowed) throw new InstagramSourceLockedError();
+
   const stat = input.stat ?? statDefault;
-  const cookieFileMtimeMsAtBlock = await readCookieFileMtimeMs(
-    input.cookiesPath,
-    stat
-  );
+  const mtimeAtStart = await readCookieFileMtimeMs(input.cookiesPath, stat);
+  try {
+    return await run();
+  } catch (error) {
+    if (isInstagramSourceLockError(error)) {
+      const currentMtime = await readCookieFileMtimeMs(input.cookiesPath, stat);
+      if (mtimeAtStart === currentMtime) {
+        markInstagramSourceBlocked(input, mtimeAtStart);
+      }
+    }
+
+    throw error;
+  }
+}
+
+function markInstagramSourceBlocked(
+  input: InstagramSourceAccess & { now: () => string },
+  cookieFileMtimeMsAtBlock: number | null
+): void {
+  const now = input.now();
+  const reason = 'auth_required';
 
   input.db.saveSourceState({
     sourceKey: INSTAGRAM_SOURCE_KEY,
     state: 'blocked',
-    reason: input.reason,
-    blockedAt: input.now,
+    reason,
+    blockedAt: now,
     cookieFileMtimeMsAtBlock,
-    updatedAt: input.now
+    updatedAt: now
   });
   input.logger?.info('source_locked', {
     source: INSTAGRAM_SOURCE_KEY,
-    reason: input.reason,
+    reason,
     cookieFileMtimeMsAtBlock
   });
 }
 
-export async function getInstagramSourceAvailability(input: {
-  db: SourceStateStore;
-  cookiesPath: string | null;
-  now: string;
-  stat?: typeof statDefault;
-  logger?: Pick<AppLogger, 'info'> | undefined;
-}): Promise<
+export async function getInstagramSourceAvailability(
+  input: InstagramSourceAccess & { now: string }
+): Promise<
   | { allowed: true; unlockedAfterCookieChange: boolean }
   | { allowed: false; reason: 'source_locked' }
 > {
@@ -100,22 +123,6 @@ export async function getInstagramSourceAvailability(input: {
   });
 
   return { allowed: true, unlockedAfterCookieChange: true };
-}
-
-export async function assertInstagramSourceAvailable(input: {
-  db: SourceStateStore;
-  cookiesPath: string | null;
-  now: string;
-  stat?: typeof statDefault;
-  logger?: Pick<AppLogger, 'info'> | undefined;
-}): Promise<{ unlockedAfterCookieChange: boolean }> {
-  const availability = await getInstagramSourceAvailability(input);
-
-  if (!availability.allowed) {
-    throw new InstagramSourceLockedError();
-  }
-
-  return { unlockedAfterCookieChange: availability.unlockedAfterCookieChange };
 }
 
 async function readCookieFileMtimeMs(

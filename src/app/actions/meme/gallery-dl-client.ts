@@ -17,6 +17,7 @@ type GalleryResult = {
   sourceUrl: string;
   caption: string;
   media: ResolvedMemeMedia;
+  audioUrl?: string;
 };
 
 export async function resolveInstagramGalleryWithGalleryDl(input: {
@@ -32,15 +33,16 @@ export async function resolveInstagramGalleryWithGalleryDl(input: {
     input.instagramCookiesPath ??
       path.join(path.dirname(input.sqlitePath), 'instagram-cookies.txt')
   );
-  const resolved = await resolveGalleryRows({
+  const { rows, audioUrl } = await resolveGalleryRows({
     execFile: input.execFile ?? execMediaFileDefault,
     sourceUrl,
-    args: ['--cookies', cookiesPath]
+    args: ['--cookies', cookiesPath, '-o', 'extractor.instagram.audio=merged'],
+    instagram: true
   });
-  const rows = resolved.rows;
   const first = rows[0];
   if (!first) return null;
 
+  const media = toResolvedMedia(rows);
   return {
     sourceUrl,
     caption: formatInstagramReelCaption({
@@ -48,7 +50,8 @@ export async function resolveInstagramGalleryWithGalleryDl(input: {
       likeCount: readNumber(first.metadata, 'likes') ?? 0,
       reelUrl: sourceUrl
     }),
-    media: toResolvedMedia(rows)
+    media,
+    ...(audioUrl && media.kind !== 'video' ? { audioUrl } : {})
   };
 }
 
@@ -127,7 +130,8 @@ async function resolveGalleryRows(input: {
   execFile: MediaExecFile;
   sourceUrl: string;
   args: string[];
-}): Promise<{ rows: GalleryRow[] }> {
+  instagram?: boolean;
+}): Promise<{ rows: GalleryRow[]; audioUrl?: string }> {
   const result = await input.execFile(
     GALLERY_DL_BIN,
     [...input.args, '--resolve-json', input.sourceUrl],
@@ -139,15 +143,37 @@ async function resolveGalleryRows(input: {
   const payload = JSON.parse(result.stdout) as unknown;
   if (!Array.isArray(payload)) return { rows: [] };
 
+  let audioUrl: string | undefined;
   const rows = payload
     .flatMap((value): GalleryRow[] => {
-      if (!Array.isArray(value) || value[0] !== 3) return [];
+      if (!Array.isArray(value)) return [];
+
+      if (input.instagram && value[0] === -1 && isRecord(value[1])) {
+        const message = readString(value[1], 'message') ?? 'Extraction failed.';
+        throw new Error(`Instagram gallery-dl: ${message}`);
+      }
+
+      if (value[0] !== 3) return [];
 
       const mediaUrl = value[1];
       const metadata = value[2];
       if (typeof mediaUrl !== 'string' || !isRecord(metadata)) return [];
 
-      const extension = readMediaExtension(metadata.extension);
+      const soundtrack = input.instagram
+        ? readString(metadata, 'audio_url')
+        : null;
+      if (soundtrack) {
+        audioUrl ??= soundtrack;
+        return [];
+      }
+
+      // The signed CDN URL can request JPEG bytes from a file named .heic.
+      const extension =
+        input.instagram &&
+        metadata.extension === 'heic' &&
+        /[?&]stp=[^&#]*dst-jpg/u.test(mediaUrl)
+          ? 'jpg'
+          : readMediaExtension(metadata.extension);
       if (!extension) return [];
       const resolvedMediaUrl =
         extension === 'mp4'
@@ -166,7 +192,7 @@ async function resolveGalleryRows(input: {
     })
     .sort((left, right) => left.num - right.num);
 
-  return { rows };
+  return { rows, ...(audioUrl ? { audioUrl } : {}) };
 }
 
 function toResolvedMedia(rows: GalleryRow[]): ResolvedMemeMedia {

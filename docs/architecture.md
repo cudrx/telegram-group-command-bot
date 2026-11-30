@@ -57,7 +57,7 @@ are in [development](development.md#providers).
 | Source | Extraction |
 | --- | --- |
 | Reddit | yt-dlp for posts/share links; saved post JSON resolves images and galleries. |
-| Instagram | yt-dlp for Reels; gallery-dl for posts and mixed carousels. |
+| Instagram | yt-dlp for Reels; gallery-dl for posts, mixed carousels, and their soundtracks. |
 | YouTube | yt-dlp for short/watch/share URLs, with Node.js for challenges. |
 | TikTok | yt-dlp for video; gallery-dl for photo posts. |
 
@@ -65,6 +65,8 @@ Video processing uses metadata lookup, download, ffprobe, and ffmpeg conversion
 to H.264/AAC MP4. The bot limits concurrent video jobs and serializes conversion.
 Limits and timeouts are in
 [reddit-media.ts](../src/config/runtime/actions/reddit-media.ts).
+An Instagram photo with a soundtrack is sent as an MP4. For carousels,
+the bot replies to the Telegram album with the soundtrack as a separate audio message.
 
 Photo/image recognition uses Cloudflare Vision and OCR.space; voice/audio
 recognition and video transcription use Gladia. Recognition results are cached

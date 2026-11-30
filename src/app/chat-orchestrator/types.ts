@@ -17,6 +17,7 @@ import type {
   TextToSpeechProvider,
   VisionProvider
 } from '../../media/types.js';
+import type { SentMemeMedia } from '../actions/meme/types.js';
 import type { MemeFloodGate } from '../meme-flood-gate.js';
 import type { TelegramChatAction } from '../typing-indicator.js';
 import type { VideoJobQueue } from '../video-job-queue.js';
@@ -66,6 +67,7 @@ export type MemeMediaDispatchInput = {
       }
     | {
         kind: 'gallery';
+        audioFilePath?: string;
         items: Array<
           | { kind?: 'image'; filePath: string; hasSpoiler?: boolean }
           | {
@@ -82,7 +84,7 @@ export type MemeMediaDispatchInput = {
 
 export type MemeDispatcher = (
   input: MemeMediaDispatchInput
-) => Promise<SentBotMessage>;
+) => Promise<SentMemeMedia>;
 
 export type DeleteMessageDispatcher = (input: {
   chatId: number;

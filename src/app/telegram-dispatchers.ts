@@ -46,6 +46,11 @@ type TelegramApi = {
     file: InputFile,
     options?: Record<string, unknown>
   ): Promise<TelegramSentMessage>;
+  sendAudio(
+    chatId: number,
+    file: InputFile,
+    options?: Record<string, unknown>
+  ): Promise<TelegramSentMessage>;
   sendPhoto(
     chatId: number,
     file: InputFile,
@@ -123,6 +128,17 @@ export function createTelegramDispatchers(
         replyParameters
       });
       const firstSent = sentBatches[0]?.[0];
+      let soundtrackFailure: { soundtrackUploadError: unknown } | undefined;
+      if (media.audioFilePath && firstSent) {
+        try {
+          await api.sendAudio(chatId, new InputFile(media.audioFilePath), {
+            reply_parameters: { message_id: firstSent.message_id }
+          });
+        } catch (error) {
+          soundtrackFailure = { soundtrackUploadError: error };
+        }
+      }
+
       const firstItem = media.items[0];
       const mediaSnapshot = firstSent
         ? firstItem?.kind === 'video'
@@ -132,7 +148,8 @@ export function createTelegramDispatchers(
 
       return {
         ...toSentBotMessage(firstSent ?? { message_id: 0, date: 0 }),
-        ...(mediaSnapshot ? { mediaSnapshot } : {})
+        ...(mediaSnapshot ? { mediaSnapshot } : {}),
+        ...soundtrackFailure
       };
     }
 
@@ -284,8 +301,10 @@ type GalleryDispatchItem =
 function chunkGalleryItems<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
 
-  for (let index = 0; index < items.length; index += size) {
-    chunks.push(items.slice(index, index + size));
+  for (let index = 0; index < items.length; ) {
+    const batchSize = items.length - index === size + 1 ? size - 1 : size;
+    chunks.push(items.slice(index, index + batchSize));
+    index += batchSize;
   }
 
   return chunks;

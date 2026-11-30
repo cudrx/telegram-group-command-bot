@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import {
   getInstagramSourceAvailability,
   isInstagramSourceLockError,
-  markInstagramSourceBlocked
+  withInstagramSourceAccess
 } from '../../../src/app/source-locks/instagram-source-lock.js';
 import type { StoredSourceState } from '../../../src/database/index.js';
 
@@ -42,20 +42,27 @@ describe('isInstagramSourceLockError', () => {
   });
 });
 
-describe('markInstagramSourceBlocked', () => {
+describe('withInstagramSourceAccess', () => {
   test('stores blocked state with cookie file mtime', async () => {
     const db = createDb();
     const stat = vi.fn().mockResolvedValue({ mtimeMs: 1234 });
     const logger = { info: vi.fn() };
 
-    await markInstagramSourceBlocked({
-      db,
-      cookiesPath: '/tmp/instagram-cookies.txt',
-      reason: 'auth_required',
-      now: '2026-06-15T12:00:00.000Z',
-      stat,
-      logger
-    });
+    const error = new Error('Instagram login required');
+    await expect(
+      withInstagramSourceAccess(
+        {
+          db,
+          cookiesPath: '/tmp/instagram-cookies.txt',
+          now: () => '2026-06-15T12:00:00.000Z',
+          stat,
+          logger
+        },
+        async () => {
+          throw error;
+        }
+      )
+    ).rejects.toBe(error);
 
     expect(db.saveSourceState).toHaveBeenCalledWith({
       sourceKey: 'instagram',

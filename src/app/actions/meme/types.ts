@@ -96,6 +96,7 @@ export type DownloadedMemeMedia =
     }
   | {
       kind: 'gallery';
+      audioFilePath?: string;
       items: Array<
         | {
             kind?: 'image';
@@ -120,6 +121,7 @@ export interface SentMemeMedia {
   messageId: number;
   createdAt: string;
   mediaSnapshot?: MediaMessageSnapshot | null;
+  soundtrackUploadError?: unknown;
 }
 
 export function toMemeMediaKind(media: ResolvedMemeMedia): MemeMediaKind {

@@ -213,9 +213,94 @@ async function probeVideo(input: {
   };
 }
 
+export async function prepareTelegramSoundtrack(input: {
+  audioPath: string;
+  imagePath?: string;
+  processStatus?: ProcessStatusReporter;
+  execFile?: MediaExecFile;
+}): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
+  const execFile = input.execFile ?? execMediaFileDefault;
+  const directory = await mkdtemp(
+    path.join(os.tmpdir(), 'instagram-soundtrack-')
+  );
+  const cleanup = () => rm(directory, { recursive: true, force: true });
+  const filePath = path.join(
+    directory,
+    input.imagePath ? 'photo-with-audio.mp4' : 'soundtrack.m4a'
+  );
+  const options = {
+    cwd: directory,
+    timeoutMs: redditMediaActionConfig.telegramMedia.normalizeTimeoutMs
+  };
+
+  try {
+    let durationSeconds: number = DIRECT_VIDEO_MAX_DURATION_SECONDS;
+    if (input.imagePath) {
+      await input.processStatus?.stage('probe');
+      const audio = await probeVideo({
+        execFile,
+        filePath: input.audioPath,
+        cwd: directory,
+        timeoutMs: redditMediaActionConfig.telegramMedia.probeTimeoutMs
+      });
+      assertWithinMaxDuration(
+        audio.durationSeconds,
+        DIRECT_VIDEO_MAX_DURATION_SECONDS
+      );
+      durationSeconds = audio.durationSeconds ?? durationSeconds;
+    }
+
+    await runWithNormalizationLock(async () => {
+      await input.processStatus?.stage('convert');
+      if (input.imagePath) {
+        return normalizeVideoForTelegram({
+          execFile,
+          inputPath: input.imagePath,
+          soundtrack: { filePath: input.audioPath, durationSeconds },
+          outputPath: filePath,
+          ...options
+        });
+      }
+
+      await execFile(
+        NICE_BIN,
+        [
+          '-n',
+          '19',
+          FFMPEG_BIN,
+          '-y',
+          '-i',
+          input.audioPath,
+          '-map',
+          '0:a:0',
+          '-vn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-movflags',
+          '+faststart',
+          filePath
+        ],
+        options
+      );
+    });
+    await assertWithinMaxBytes(
+      filePath,
+      redditMediaActionConfig.telegramMedia.videoMaxBytes
+    );
+
+    return { filePath, cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
 async function normalizeVideoForTelegram(input: {
   execFile: MediaExecFile;
   inputPath: string;
+  soundtrack?: { filePath: string; durationSeconds: number };
   outputPath: string;
   cwd: string;
   timeoutMs: number;
@@ -227,10 +312,26 @@ async function normalizeVideoForTelegram(input: {
       '19',
       FFMPEG_BIN,
       '-y',
+      ...(input.soundtrack ? ['-loop', '1', '-framerate', '2'] : []),
       '-i',
       input.inputPath,
+      ...(input.soundtrack
+        ? [
+            '-i',
+            input.soundtrack.filePath,
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
+            '-shortest',
+            '-t',
+            String(input.soundtrack.durationSeconds)
+          ]
+        : []),
       '-vf',
-      TELEGRAM_SAFE_VIDEO_FILTER,
+      input.soundtrack
+        ? `pad=ceil(iw/2)*2:ceil(ih/2)*2,${TELEGRAM_SAFE_VIDEO_FILTER}`
+        : TELEGRAM_SAFE_VIDEO_FILTER,
       '-map_metadata',
       '-1',
       '-c:v',

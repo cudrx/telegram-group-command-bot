@@ -85,8 +85,8 @@ Unsent attempts notify the admin with stage, reason, and elapsed time; repeated
 Remove `REDDIT_COOKIE_HEADER_PATH` if that file is absent. Listings require the
 chosen cookie file to be readable. HTTP 401/403 with a raw header notifies the
 operator to refresh it. Updating the header does not update the Netscape file.
-Instagram auth/rate-limit failures lock the source until its cookie file's
-modification time changes.
+Instagram auth/rate-limit failures lock the source when the cookie file's
+modification time stayed the same during extraction. Updating the file unlocks it.
 
 Reddit yt-dlp extraction requires Chrome impersonation. Check the installed tool:
 
@@ -248,6 +248,6 @@ Use a test bot/chat to check:
 - Assistant mentions/replies, edited context, and access restrictions.
 - `/translate`, `/read`, and `/transcribe`, including missing reply targets.
 - Spontaneous messages, disabled groups, frequency limits, and replies to them.
-- Reddit image/GIF/gallery/video; Instagram Reels/carousels; YouTube and TikTok.
+- Reddit image/GIF/gallery/video; Instagram Reels and posts with soundtracks; YouTube and TikTok.
 - Captions, spoilers, album order, source deletion, cleanup, and size limits.
 - Enabled providers, search fallback, and cookie refresh after an auth failure.

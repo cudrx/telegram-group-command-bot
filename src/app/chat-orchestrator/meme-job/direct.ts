@@ -19,10 +19,9 @@ import { downloadYoutubeShortWithYtDlp } from '../../actions/meme/youtube-short-
 import { downloadRedditVideoWithYtDlp } from '../../actions/meme/yt-dlp-client.js';
 import { runWithProcessStatus } from '../../process-status.js';
 import {
-  assertInstagramSourceAvailable,
   InstagramSourceLockedError,
   isInstagramSourceLockError,
-  markInstagramSourceBlocked
+  withInstagramSourceAccess
 } from '../../source-locks/instagram-source-lock.js';
 import {
   appendDirectMediaAuthor,
@@ -30,7 +29,10 @@ import {
 } from '../direct-media-author.js';
 import type { DirectMediaLinkKind } from '../direct-media-link.js';
 import { dispatchTextReply } from '../outbound-voice.js';
-import { downloadResolvedMedia } from './download.js';
+import {
+  downloadResolvedMedia,
+  downloadSocialGalleryMedia
+} from './download.js';
 import { type MemeJobInput, sendDownloadedCandidate } from './send.js';
 import { runQueuedVideoJob } from './video-job.js';
 
@@ -169,54 +171,66 @@ async function runDirectTiktokMemeJob(
 async function runDirectInstagramGalleryMemeJob(
   input: MemeJobInput & { text: string }
 ): Promise<boolean> {
-  return runDirectSocialGalleryJob({
+  const handled = await runDirectSocialGalleryJob({
     input,
     source: 'instagram',
-    beforeResolve: () =>
-      assertInstagramSourceAvailable({
-        db: input.deps.db,
-        cookiesPath: input.deps.env.instagramCookiesPath,
-        now: input.deps.now(),
-        logger: input.logger
-      }),
     resolve: () =>
-      resolveInstagramGalleryWithGalleryDl({
-        text: input.text,
-        sqlitePath: input.deps.env.sqlitePath,
-        instagramCookiesPath: input.deps.env.instagramCookiesPath,
-        ...(input.deps.execFile ? { execFile: input.deps.execFile } : {})
-      })
+      withInstagramSourceAccess(
+        {
+          db: input.deps.db,
+          cookiesPath: input.deps.env.instagramCookiesPath,
+          now: input.deps.now,
+          logger: input.logger
+        },
+        () =>
+          resolveInstagramGalleryWithGalleryDl({
+            text: input.text,
+            sqlitePath: input.deps.env.sqlitePath,
+            instagramCookiesPath: input.deps.env.instagramCookiesPath,
+            ...(input.deps.execFile ? { execFile: input.deps.execFile } : {})
+          })
+      )
   });
+  if (handled) return true;
+
+  await dispatchTextReply({
+    deps: input.deps,
+    request: input.request,
+    text: text.meme.instagramUnavailableFallback
+  });
+
+  return true;
 }
 
 async function runDirectSocialGalleryJob(input: {
   input: MemeJobInput;
   source: 'instagram' | 'tiktok';
-  beforeResolve?: () => Promise<unknown>;
   resolve: () => Promise<{
     caption: string;
-    media: Parameters<typeof downloadResolvedMedia>[1];
+    media: Parameters<typeof downloadSocialGalleryMedia>[1];
+    audioUrl?: string;
   } | null>;
 }): Promise<boolean> {
   try {
-    await input.beforeResolve?.();
     const gallery = await input.resolve();
     if (!gallery) return false;
 
-    const containsVideo = hasGalleryVideo(gallery.media);
+    const needsVideoWorker =
+      Boolean(gallery.audioUrl) || hasGalleryVideo(gallery.media);
     const sendGallery = () =>
       runWithProcessStatus(
         input.input.deps,
         {
           chatId: input.input.request.chatId,
-          status: containsVideo
+          status: needsVideoWorker
             ? { preset: 'video_pipeline' }
             : { preset: 'meme_search', startStage: 'download' }
         },
         async (status) => {
-          const downloaded = await downloadResolvedMedia(
+          const downloaded = await downloadSocialGalleryMedia(
             input.input.deps,
             gallery.media,
+            gallery.audioUrl,
             status
           );
 
@@ -236,7 +250,7 @@ async function runDirectSocialGalleryJob(input: {
           }
         }
       );
-    const sent = containsVideo
+    const sent = needsVideoWorker
       ? await runQueuedVideoJob({
           job: input.input,
           source: input.source,
@@ -270,19 +284,26 @@ async function runDirectSocialGalleryJob(input: {
       );
     }
 
-    await deleteSourceMessage(input.input);
-    return true;
-  } catch (error) {
-    if (input.source === 'instagram' && isInstagramSourceLockError(error)) {
-      await markInstagramSourceBlocked({
-        db: input.input.deps.db,
-        cookiesPath: input.input.deps.env.instagramCookiesPath,
-        reason: 'auth_required',
-        now: input.input.deps.now(),
-        logger: input.input.logger
+    if ('soundtrackUploadError' in sent) {
+      input.input.logger.warn(
+        'instagram_soundtrack_upload_failed',
+        serializeError(sent.soundtrackUploadError)
+      );
+      await dispatchTextReply({
+        deps: input.input.deps,
+        request: { ...input.input.request, triggerMessageId: sent.messageId },
+        text: text.meme.instagramSoundtrackUploadFailed
+      }).catch((error: unknown) => {
+        input.input.logger.warn(
+          'instagram_soundtrack_notice_failed',
+          serializeError(error)
+        );
       });
     }
 
+    await deleteSourceMessage(input.input);
+    return true;
+  } catch (error) {
     if (await handleDirectVideoFailure(input.input, error)) return true;
 
     input.input.logger.warn(
@@ -294,7 +315,7 @@ async function runDirectSocialGalleryJob(input: {
 }
 
 function hasGalleryVideo(
-  media: Parameters<typeof downloadResolvedMedia>[1]
+  media: Parameters<typeof downloadSocialGalleryMedia>[1]
 ): boolean {
   return (
     media.kind === 'gallery' &&
@@ -483,33 +504,34 @@ async function runDirectInstagramReelMemeJob(
     const sentReel = await runQueuedVideoJob({
       job: input,
       source: 'instagram',
-      beforeRun: async () => {
-        await assertInstagramSourceAvailable({
-          db: input.deps.db,
-          cookiesPath: input.deps.env.instagramCookiesPath,
-          now: input.deps.now(),
-          logger: input.logger
-        });
-      },
       run: async () => {
-        const reel = await runWithProcessStatus(
-          input.deps,
+        const reel = await withInstagramSourceAccess(
           {
-            chatId: input.request.chatId,
-            status: {
-              preset: 'video_pipeline'
-            }
+            db: input.deps.db,
+            cookiesPath: input.deps.env.instagramCookiesPath,
+            now: input.deps.now,
+            logger: input.logger
           },
-          (status) =>
-            downloadInstagramReelWithYtDlp({
-              text: input.text,
-              sqlitePath: input.deps.env.sqlitePath,
-              instagramCookiesPath: input.deps.env.instagramCookiesPath,
-              maxBytes: memeActionConfig.telegramMedia.videoMaxBytes,
-              captionMaxLength: memeActionConfig.caption.maxLength,
-              processStatus: status,
-              ...(input.deps.execFile ? { execFile: input.deps.execFile } : {})
-            })
+          () =>
+            runWithProcessStatus(
+              input.deps,
+              {
+                chatId: input.request.chatId,
+                status: { preset: 'video_pipeline' }
+              },
+              (status) =>
+                downloadInstagramReelWithYtDlp({
+                  text: input.text,
+                  sqlitePath: input.deps.env.sqlitePath,
+                  instagramCookiesPath: input.deps.env.instagramCookiesPath,
+                  maxBytes: memeActionConfig.telegramMedia.videoMaxBytes,
+                  captionMaxLength: memeActionConfig.caption.maxLength,
+                  processStatus: status,
+                  ...(input.deps.execFile
+                    ? { execFile: input.deps.execFile }
+                    : {})
+                })
+            )
         );
         if (!reel) return false;
 
@@ -583,16 +605,6 @@ async function runDirectInstagramReelMemeJob(
     });
     if (!sentReel) return false;
   } catch (error) {
-    if (isInstagramSourceLockError(error)) {
-      await markInstagramSourceBlocked({
-        db: input.deps.db,
-        cookiesPath: input.deps.env.instagramCookiesPath,
-        reason: 'auth_required',
-        now: input.deps.now(),
-        logger: input.logger
-      });
-    }
-
     const instagramErrorText = extractInstagramErrorText(error);
     if (instagramErrorText) {
       await dispatchTextReply({

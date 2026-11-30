@@ -33,41 +33,18 @@ export async function dispatchMemeMedia(input: {
   });
 
   return {
-    messageId: sent.messageId,
-    createdAt: sent.createdAt,
+    ...sent,
     mediaSnapshot: sent.mediaSnapshot ?? null
   };
 }
 
-function toDispatchMedia(media: DownloadedMemeMedia):
-  | {
-      kind: 'image' | 'animation';
-      filePath: string;
-    }
-  | {
-      kind: 'video';
-      filePath: string;
-      durationSeconds?: number | null;
-      width?: number | null;
-      height?: number | null;
-    }
-  | {
-      kind: 'gallery';
-      items: Array<
-        | { kind?: 'image'; filePath: string; hasSpoiler?: boolean }
-        | {
-            kind: 'video';
-            filePath: string;
-            durationSeconds?: number | null;
-            width?: number | null;
-            height?: number | null;
-            hasSpoiler?: boolean;
-          }
-      >;
-    } {
+function toDispatchMedia(
+  media: DownloadedMemeMedia
+): Parameters<MemeDispatcher>[0]['media'] {
   if (media.kind === 'gallery') {
     return {
       kind: 'gallery',
+      ...(media.audioFilePath ? { audioFilePath: media.audioFilePath } : {}),
       items: media.items.map((item) =>
         item.kind === 'video'
           ? {

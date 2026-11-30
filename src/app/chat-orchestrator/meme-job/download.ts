@@ -4,10 +4,62 @@ import type {
   DownloadedMemeMedia,
   ResolvedMemeMedia
 } from '../../actions/meme/types.js';
-import { downloadTelegramSafeVideoWithYtDlp } from '../../actions/meme/video-pipeline.js';
+import {
+  downloadTelegramSafeVideoWithYtDlp,
+  prepareTelegramSoundtrack
+} from '../../actions/meme/video-pipeline.js';
 import { downloadRedditVideoWithYtDlp } from '../../actions/meme/yt-dlp-client.js';
 import type { ProcessStatusReporter } from '../../process-status.js';
 import type { ChatOrchestratorDeps } from '../types.js';
+
+export async function downloadSocialGalleryMedia(
+  deps: ChatOrchestratorDeps,
+  media: ResolvedMemeMedia,
+  audioUrl: string | undefined,
+  status: ProcessStatusReporter
+): Promise<DownloadedMemeMedia> {
+  const downloaded = await downloadResolvedMedia(deps, media, status);
+  if (
+    !audioUrl ||
+    (downloaded.kind !== 'image' && downloaded.kind !== 'gallery')
+  ) {
+    return downloaded;
+  }
+
+  try {
+    await status.stage('download');
+    const audio = await downloadMemeMediaToTemp({
+      url: audioUrl,
+      filename: 'source-audio',
+      maxBytes: memeActionConfig.telegramMedia.videoMaxBytes,
+      timeoutMs: memeActionConfig.telegramMedia.downloadTimeoutMs,
+      fetch: deps.fetch
+    });
+    const soundtrack = await prepareTelegramSoundtrack({
+      audioPath: audio.filePath,
+      ...(downloaded.kind === 'image'
+        ? { imagePath: downloaded.filePath }
+        : {}),
+      processStatus: status,
+      ...(deps.execFile ? { execFile: deps.execFile } : {})
+    }).finally(audio.cleanup);
+    const cleanup = async () => {
+      await Promise.all([downloaded.cleanup(), soundtrack.cleanup()]);
+    };
+
+    return downloaded.kind === 'image'
+      ? {
+          kind: 'video',
+          filePath: soundtrack.filePath,
+          extension: 'mp4',
+          cleanup
+        }
+      : { ...downloaded, audioFilePath: soundtrack.filePath, cleanup };
+  } catch (error) {
+    await downloaded.cleanup();
+    throw error;
+  }
+}
 
 export async function downloadResolvedMedia(
   deps: ChatOrchestratorDeps,
