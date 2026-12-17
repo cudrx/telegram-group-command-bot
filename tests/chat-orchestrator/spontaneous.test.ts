@@ -44,8 +44,7 @@ function setup(overrides: Partial<SpontaneousPolicy> = {}) {
     }
   });
   const result: GenerateSpontaneousResult = {
-    decision: { action: 'send', text: 'сервер варит прод <script> & суп' },
-    validOutput: true,
+    text: 'сервер варит прод <script> & суп',
     model: 'test',
     latencyMs: 1,
     attemptCount: 1,
@@ -181,21 +180,17 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
     expect(h.replyDispatcher).toHaveBeenCalledTimes(1);
   });
 
-  test.each([
-    ['model_skip', { action: 'skip' }, true],
-    ['invalid_output', { action: 'skip' }, false]
-  ] as const)('notifies the admin when adaptation ends without a send: %s', async (reason, decision, validOutput) => {
+  test('notifies the admin when the adapted text is invalid', async () => {
     const h = setup();
     h.seedChat();
     const notifications = captureAdminNotifications(h);
     h.generateSpontaneous.mockResolvedValue({
       ...h.result,
-      decision,
-      validOutput
+      text: null
     });
     await h.orchestrator.handleIncomingMessage(h.message());
     expect(notifications).toHaveLength(1);
-    expect(notifications[0]?.text).toContain(`reason=${reason}`);
+    expect(notifications[0]?.text).toContain('reason=invalid_output');
     expect(notifications[0]?.text).toContain('stage=llm');
     expect(h.replyDispatcher).not.toHaveBeenCalled();
     expect(
@@ -319,7 +314,7 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
       isBot: true,
       generationKind: 'spontaneous_markov_llm',
       replyToMessageId: null,
-      text: h.result.decision.action === 'send' ? h.result.decision.text : ''
+      text: h.result.text
     });
   });
 
@@ -384,12 +379,12 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
     expect(h.generateSpontaneous).toHaveBeenCalledTimes(1);
   });
 
-  test('skip consumes cooldown and message gap, including after recreating the orchestrator', async () => {
+  test('invalid output consumes cooldown and message gap across orchestrator restarts', async () => {
     const h = setup({ minMessages: 2 });
     h.seedChat();
     h.generateSpontaneous.mockResolvedValue({
       ...h.result,
-      decision: { action: 'skip' }
+      text: null
     });
     await h.orchestrator.handleIncomingMessage(h.message());
     const restarted = new ChatOrchestrator(h.deps);
@@ -400,7 +395,7 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
     expect(h.replyDispatcher).not.toHaveBeenCalled();
   });
 
-  test('hourly attempt cap includes skips and becomes available after the rolling window', async () => {
+  test('hourly attempt cap includes invalid output and resets after the rolling window', async () => {
     const h = setup({
       cooldownSeconds: 1,
       minMessages: 1,
@@ -409,7 +404,7 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
     h.seedChat();
     h.generateSpontaneous.mockResolvedValue({
       ...h.result,
-      decision: { action: 'skip' }
+      text: null
     });
     for (let id = 100; id <= 103; id++) {
       await h.orchestrator.handleIncomingMessage(h.message(id));
@@ -608,10 +603,6 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
     const h = setup();
     h.seedChat();
     h.seedChat(2);
-    h.generateSpontaneous.mockResolvedValue({
-      ...h.result,
-      decision: { action: 'skip' }
-    });
     await h.orchestrator.handleIncomingMessage(h.message());
     const other = h.message();
     other.chatId = 2;
@@ -621,5 +612,6 @@ describeWithSqlite('spontaneous messages through the orchestrator', () => {
     };
     await h.orchestrator.handleIncomingMessage(other);
     expect(h.generateSpontaneous).toHaveBeenCalledTimes(2);
+    expect(h.replyDispatcher).toHaveBeenCalledTimes(2);
   });
 });

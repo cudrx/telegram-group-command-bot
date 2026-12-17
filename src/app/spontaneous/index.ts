@@ -18,7 +18,6 @@ type AttemptStage = 'prepare' | 'draft' | 'llm' | 'send' | 'persist';
 type NotSentReason =
   | 'no_draft'
   | 'invalid_output'
-  | 'model_skip'
   | 'foreground_job'
   | 'context_changed'
   | 'stale'
@@ -159,16 +158,16 @@ export class SpontaneousMessages {
         draft,
         messages: context
       });
+      const { text } = result;
       logger.debug('spontaneous_adapted', {
-        action: result.decision.action,
-        validOutput: result.validOutput,
+        validOutput: text !== null,
         model: result.model,
         latencyMs: result.latencyMs,
         attemptCount: result.attemptCount,
         promptTokensEstimate: result.promptTokensEstimate
       });
-      if (!result.validOutput || result.decision.action === 'skip') {
-        reportNotSent(result.validOutput ? 'model_skip' : 'invalid_output');
+      if (text === null) {
+        reportNotSent('invalid_output');
         return;
       }
       const deliveryNow = this.deps.now();
@@ -197,7 +196,7 @@ export class SpontaneousMessages {
       const sent = await this.deps.replyDispatcher({
         chatId: message.chatId,
         reply: false,
-        text: formatTelegramHtmlReply(result.decision.text)
+        text: formatTelegramHtmlReply(text)
       });
       delivered = true;
       stage = 'persist';
@@ -210,7 +209,7 @@ export class SpontaneousMessages {
         userId: this.deps.bot.userId,
         username: this.deps.bot.username,
         displayName: this.deps.bot.displayName,
-        text: result.decision.text,
+        text,
         generationKind: 'spontaneous_markov_llm'
       });
       logger.info('spontaneous_sent', { sentMessageId: sent.messageId });

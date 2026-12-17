@@ -67,7 +67,7 @@ Each chat entry can include `spontaneous`:
 | `minMessages` | `20` | New human text messages required between attempts. |
 | `maxAttemptsPerHour` | `3` | Attempt limit in a rolling hour. |
 
-LLM attempts include skips and failures and persist across restarts. This setting
+LLM attempts include invalid responses and failures and persist across restarts. This setting
 is independent of `features.assistant`. Draft/context limits are in
 [spontaneous.ts](../src/config/runtime/spontaneous.ts).
 Unsent attempts notify the admin with stage, reason, and elapsed time; repeated

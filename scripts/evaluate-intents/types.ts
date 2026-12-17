@@ -14,7 +14,6 @@ export type EvalResult = {
   rubric: RubricResult;
   error?: { name: string; message: string };
   spontaneous?: {
-    action: 'send' | 'skip';
     validOutput: boolean;
     passed: boolean;
     llmCalls: number;

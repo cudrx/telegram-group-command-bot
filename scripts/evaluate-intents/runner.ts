@@ -157,16 +157,10 @@ export async function evaluateFixture(
       fittedMessages = buildSpontaneousMessages(input);
       prompt = JSON.stringify(fittedMessages, null, 2);
       const result = await llm.generateSpontaneous(input);
-      response =
-        result.decision.action === 'send' ? result.decision.text : '[skip]';
+      response = result.text ?? '';
       spontaneous = {
-        action: result.decision.action,
-        validOutput: result.validOutput,
-        passed:
-          result.validOutput &&
-          result.attemptCount === 1 &&
-          (!fixture.expectedSpontaneousAction ||
-            result.decision.action === fixture.expectedSpontaneousAction),
+        validOutput: result.text !== null,
+        passed: result.text !== null && result.attemptCount === 1,
         llmCalls: result.attemptCount,
         promptTokensEstimate: result.promptTokensEstimate,
         latencyMs: result.latencyMs

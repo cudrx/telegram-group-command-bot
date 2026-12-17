@@ -12,17 +12,10 @@ import type {
   LlmClientOptions
 } from './types.js';
 
-const decisionSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('skip') }).strict(),
-  z
-    .object({
-      action: z.literal('send'),
-      text: z.string().trim().min(1).max(spontaneousConfig.maxReplyChars)
-    })
-    .strict()
-]);
+const responseSchema = z.strictObject({
+  text: z.string().trim().min(1).max(spontaneousConfig.maxReplyChars)
+});
 
-export type SpontaneousDecision = z.infer<typeof decisionSchema>;
 export type GenerateSpontaneousInput = {
   assistantInstructions: string;
   currentDateTime: string;
@@ -30,8 +23,7 @@ export type GenerateSpontaneousInput = {
   messages: StoredMessage[];
 };
 export type GenerateSpontaneousResult = {
-  decision: SpontaneousDecision;
-  validOutput: boolean;
+  text: string | null;
   model: string;
   latencyMs: number;
   attemptCount: number;
@@ -49,7 +41,7 @@ export function buildSpontaneousMessages(
         loadPrompt('global'),
         loadPrompt('spontaneous'),
         `Current date and time: ${input.currentDateTime}`,
-        `OUTPUT_CONTRACT:\n${formatJsonForPrompt(z.toJSONSchema(decisionSchema))}`
+        `OUTPUT_CONTRACT:\n${formatJsonForPrompt(z.toJSONSchema(responseSchema))}`
       ].join('\n\n')
     },
     {
@@ -81,16 +73,12 @@ export async function generateSpontaneous(params: {
     messages
   } as never);
   const raw = completion.choices[0]?.message.content?.trim() ?? '';
-  let decision: SpontaneousDecision = { action: 'skip' };
-  let validOutput = false;
+  let text: string | null = null;
   try {
-    const parsed = decisionSchema.safeParse(JSON.parse(raw));
-    if (parsed.success) {
-      decision = parsed.data;
-      validOutput = true;
-    }
+    const parsed = responseSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) text = parsed.data.text;
   } catch {
-    // Malformed output always means silence; a raw draft is never a fallback.
+    // Keep text null when the response is malformed JSON.
   }
   const latencyMs = Date.now() - startedAt;
   logLlmText(options, 'llm.spontaneous.response', {
@@ -104,8 +92,7 @@ export async function generateSpontaneous(params: {
   });
 
   return {
-    decision,
-    validOutput,
+    text,
     model: config.replyModel,
     latencyMs,
     attemptCount: 1,

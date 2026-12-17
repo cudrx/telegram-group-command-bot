@@ -24,17 +24,14 @@ function setup(content: string) {
 }
 
 test('adapts draft and real context in exactly one JSON request', async () => {
-  const { llm, create, input } = setup(
-    '{"action":"send","text":"сервер опять варит прод"}'
-  );
+  const { llm, create, input } = setup('{"text":" сервер опять варит прод "}');
   const result = await llm.generateSpontaneous(input);
-  expect(result.decision).toEqual({
-    action: 'send',
-    text: 'сервер опять варит прод'
-  });
+  expect(result.text).toBe('сервер опять варит прод');
   expect(result.attemptCount).toBe(1);
   expect(create).toHaveBeenCalledTimes(1);
   const request = create.mock.calls[0]?.[0];
+  const contract = request.messages[0].content.split('OUTPUT_CONTRACT:\n')[1];
+  expect(JSON.parse(contract).required).toEqual(['text']);
   expect(request.messages[1].content).toContain(input.draft);
   expect(request.messages[1].content).toContain('/decide кто прав');
   expect(
@@ -45,16 +42,15 @@ test('adapts draft and real context in exactly one JSON request', async () => {
 
 test.each([
   '{"action":"skip"}',
+  '{"action":"send","text":"старый формат"}',
   'plain unvalidated output',
-  '{"action":"send","text":""}',
-  JSON.stringify({ action: 'send', text: 'a'.repeat(401) }),
-  '{"action":"send","text":"hello","extra":true}',
+  '{"text":" "}',
+  JSON.stringify({ text: 'a'.repeat(401) }),
+  '{"text":"hello","extra":true}',
   ''
-])('declines skip or malformed output without repair calls: %s', async (content) => {
+])('rejects invalid output without repair calls: %s', async (content) => {
   const { llm, create, input } = setup(content);
-  expect((await llm.generateSpontaneous(input)).decision).toEqual({
-    action: 'skip'
-  });
+  expect((await llm.generateSpontaneous(input)).text).toBeNull();
   expect(create).toHaveBeenCalledTimes(1);
 });
 
